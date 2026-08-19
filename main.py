@@ -1,6 +1,5 @@
 import os
 import re
-import json
 import requests
 from flask import Flask, request, jsonify
 
@@ -14,17 +13,31 @@ app = Flask(__name__)
 
 @app.route("/mame", methods=["GET"])
 def mame():
+    
     return "Hell yeah, 85 ;)", 200
+
 
 @app.route("/health", methods=["GET"])
 def health():
+    
     return "OK", 200
 
+
 def send_message(chat_id, text):
+    
     url = f"{BOT_API}/sendMessage"
-    requests.post(url, json={"chat_id": chat_id, "text": text})
+    requests.post(
+        url,
+        json={
+            "chat_id": chat_id,
+            "text": text,
+        },
+        timeout=8,
+    )
+
 
 def fetch_html(url):
+    
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -32,20 +45,45 @@ def fetch_html(url):
             "Chrome/120.0.0.0 Safari/537.36"
         )
     }
+    
     try:
-        r = requests.get(url, headers=headers, timeout=8)
+        r = requests.get(
+            url,
+            headers=headers,
+            timeout=8,
+        )
+        
         r.raise_for_status()
+        
         return r.text
-    except:
+        
+    except requests.RequestException:
         return None
 
+
 def extract_pixeldrain_ids_from_html(html):
-    ids = re.findall(r"/file/([A-Za-z0-9]{8})/info", html)
+    
+    ids = re.findall(
+        r"/file/([A-Za-z0-9]{8})/info",
+        html,
+    )
+    
     seen = set()
-    return [i for i in ids if not (i in seen or seen.add(i))]
+    
+    return [
+        i for i in ids if not (
+            i in seen or seen.add(i)
+        )
+    ]
+
 
 def process_pixeldrain_link(link):
-    match = re.search(r"https://pixeldrain\.com/(l|u)/([A-Za-z0-9]+)", link)
+    
+    match = re.search(
+        r"https://pixeldrain\.com/(l|u)/([A-Za-z0-9]+)",
+        link,
+    )
+    
     if not match:
         return []
 
@@ -55,123 +93,84 @@ def process_pixeldrain_link(link):
         return [{
             "file_id": link_id,
             "file_url": f"https://pixeldrain.com/api/file/{link_id}",
-            "thumbnail_url": f"https://pixeldrain.com/api/file/{link_id}/thumbnail"
+            "thumbnail_url": f"https://pixeldrain.com/api/file/{link_id}/thumbnail",
         }]
 
     html = fetch_html(link)
+    
     if not html:
         return []
 
     ids = extract_pixeldrain_ids_from_html(html)
+    
     if not ids:
         return []
 
     return [{
         "file_id": fid,
         "file_url": f"https://pixeldrain.com/api/file/{fid}",
-        "thumbnail_url": f"https://pixeldrain.com/api/file/{fid}/thumbnail"
+        "thumbnail_url": f"https://pixeldrain.com/api/file/{fid}/thumbnail",
     } for fid in ids]
 
+
 def process_redgifs_link(link):
+    
     html_text = fetch_html(link)
+    
     if not html_text:
-        return {"title": "Error", "file_url": "", "thumbnail_url": ""}
-    headline_match = re.search(r'"headline":"(.*?)"', html_text)
+        
+        return {
+            "title": "Error",
+            "file_url": "",
+            "thumbnail_url": "",
+        }
+        
+    headline_match = re.search(
+        r'"headline":"(.*?)"',
+        html_text,
+    )
+    
     title = headline_match.group(1) if headline_match else "No Title"
-    content_match = re.search(r'"contentUrl":"(.*?)"', html_text)
+    
+    content_match = re.search(
+        r'"contentUrl":"(.*?)"',
+        html_text,
+    )
+    
     video_url = content_match.group(1).replace("-silent", "") if content_match else ""
-    thumb_match = re.search(r'"thumbnailUrl":"(.*?)"', html_text)
+    
+    thumb_match = re.search(
+        r'"thumbnailUrl":"(.*?)"',
+        html_text,
+    )
+    
     thumbnail_url = thumb_match.group(1) if thumb_match else ""
-    return {"title": title, "file_url": video_url, "thumbnail_url": thumbnail_url}
+    
+    return {
+        "title": title,
+        "file_url": video_url,
+        "thumbnail_url": thumbnail_url,
+    }
+
 
 def is_pixeldrain_link(text):
-    return re.findall(r"https://pixeldrain\.com/(?:l|u)/[A-Za-z0-9]+", text)
+    
+    return re.findall(
+        r"https://pixeldrain\.com/(?:l|u)/[A-Za-z0-9]+",
+        text,
+    )
+
 
 def is_redgifs_link(text):
-    return re.findall(r"https?://(?:www\.|v3\.)?redgifs\.com/watch/[A-Za-z0-9]+", text)
+    
+    return re.findall(
+        r"https?://(?:www\.|v3\.)?redgifs\.com/watch/[A-Za-z0-9]+",
+        text,
+    )
 
-@app.route("/webhook/<token>", methods=["POST"])
-def webhook(token):
-    if token != TELEGRAM_TOKEN:
-        return "forbidden", 403
-
-    update = request.get_json(force=True)
-    msg = update.get("message", {})
-    chat_id = msg.get("chat", {}).get("id")
-    text = msg.get("text", "")
-
-    if not chat_id:
-        return jsonify(ok=False), 400
-
-    if text == "/start":
-        user_id = msg.get("from", {}).get("id")
-        username = msg.get("from", {}).get("first_name", "there")
-        send_welcome(chat_id, username, user_id)
-
-    elif text == "/help":
-        help_text = (
-            "Send a valid Pixeldrain link in this format:\n"
-            "https://pixeldrain.com/l/ID  -> Gallery link\n"
-            "https://pixeldrain.com/u/ID  -> Single file link\n"
-            "Or send a RedGIFs link like https://www.redgifs.com/watch/ID or v3.redgifs.com/watch/ID\n"
-            "I’ll reply with direct download links and thumbnails."
-        )
-        send_message(chat_id, help_text)
-
-    else:
-        pixeldrain_links = is_pixeldrain_link(text)
-        redgifs_links = is_redgifs_link(text)
-
-        if pixeldrain_links:
-            all_files = []
-            for link in pixeldrain_links:
-                files = process_pixeldrain_link(link)
-                if files:
-                    all_files.extend(files)
-
-            if not all_files:
-                send_message(chat_id, "⚠️ No files found or link inaccessible.")
-            else:
-                response_lines = []
-                for i, f in enumerate(all_files, 1):
-                    line = (
-                        f"{i}. ID: {f['file_id']}\n"
-                        f"   File: {f['file_url']}\n"
-                        f"   Thumbnail: {f['thumbnail_url']}"
-                    )
-                    response_lines.append(line)
-
-                chunk_size = 3500
-                message = ""
-                for line in response_lines:
-                    line_text = line + "\n\n"
-                    if len(message) + len(line_text) > chunk_size:
-                        send_message(chat_id, message)
-                        message = line_text
-                    else:
-                        message += line_text
-                if message:
-                    send_message(chat_id, message)
-
-        elif redgifs_links:
-            link = redgifs_links[0]
-            data = process_redgifs_link(link)
-            if not data["file_url"]:
-                send_message(chat_id, "⚠️ RedGIF link inaccessible or error occurred.")
-            else:
-                msg_text = (
-                    f"Title: {data['title']}\n\n"
-                    f"File:\n{data['file_url']}\n\n"
-                    f"Thumbnail:\n{data['thumbnail_url']}"
-                )
-                send_message(chat_id, msg_text)
-
-        else:
-            send_message(chat_id, "Send a valid Pixeldrain or RedGIFs link")
-
-    return jsonify(ok=True)
 
 def send_welcome(chat_id, username, user_id):
+    
     text = (
         f'Hello <a href="tg://user?id={user_id}">{username}</a>!\n\n'
         "Send your Pixeldrain URL to get the direct link(s) and thumbnail(s),\n"
@@ -179,18 +178,194 @@ def send_welcome(chat_id, username, user_id):
         "Example: https://pixeldrain.com/l/ID or /u/ID\n"
         "Example: https://www.redgifs.com/watch/ID or v3.redgifs.com/watch/ID"
     )
+    
     requests.post(
         f"{BOT_API}/sendMessage",
-        json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
+        json={
+            "chat_id": chat_id,
+            "text": text,
+            "parse_mode": "HTML",
+        },
+        timeout=8,
     )
+
+
+@app.route("/webhook", methods=["POST"])
+def webhook():
+
+    update = request.get_json(silent=True) or {}
+
+    msg = (
+        update.get("message")
+        or update.get("edited_message")
+        or {}
+    )
+
+    chat = msg.get("chat") or {}
+
+    chat_id = chat.get("id")
+
+    if not chat_id:
+        return jsonify({"ok": False}), 400
+
+    text = (
+        msg.get("text", "")
+        .strip()
+    )
+
+    if text == "/start":
+
+        user_id = msg.get("from", {}).get("id")
+        username = msg.get("from", {}).get("first_name", "there")
+
+        send_welcome(
+            chat_id,
+            username,
+            user_id,
+        )
+
+    elif text == "/help":
+
+        help_text = (
+            "Send a valid Pixeldrain link in this format:\n"
+            "https://pixeldrain.com/l/ID  -> Gallery link\n"
+            "https://pixeldrain.com/u/ID  -> Single file link\n"
+            "Or send a RedGIFs link like "
+            "https://www.redgifs.com/watch/ID "
+            "or v3.redgifs.com/watch/ID\n"
+            "I’ll reply with direct download links and thumbnails."
+        )
+
+        send_message(
+            chat_id,
+            help_text,
+        )
+
+    else:
+
+        pixeldrain_links = is_pixeldrain_link(text)
+        redgifs_links = is_redgifs_link(text)
+
+        if pixeldrain_links:
+
+            all_files = []
+
+            for link in pixeldrain_links:
+
+                files = process_pixeldrain_link(link)
+
+                if files:
+                    all_files.extend(files)
+
+            if not all_files:
+
+                send_message(
+                    chat_id,
+                    "⚠️ No files found or link inaccessible.",
+                )
+
+            else:
+
+                response_lines = []
+
+                for i, f in enumerate(all_files, 1):
+
+                    line = (
+                        f"{i}. ID: {f['file_id']}\n"
+                        f"   File: {f['file_url']}\n"
+                        f"   Thumbnail: {f['thumbnail_url']}"
+                    )
+
+                    response_lines.append(line)
+
+                chunk_size = 3500
+                message = ""
+
+                for line in response_lines:
+
+                    line_text = line + "\n\n"
+
+                    if len(message) + len(line_text) > chunk_size:
+
+                        send_message(
+                            chat_id,
+                            message,
+                        )
+
+                        message = line_text
+
+                    else:
+
+                        message += line_text
+
+                if message:
+
+                    send_message(
+                        chat_id,
+                        message,
+                    )
+
+        elif redgifs_links:
+
+            link = redgifs_links[0]
+
+            data = process_redgifs_link(link)
+
+            if not data["file_url"]:
+
+                send_message(
+                    chat_id,
+                    "⚠️ RedGIF link inaccessible or error occurred.",
+                )
+
+            else:
+
+                msg_text = (
+                    f"Title: {data['title']}\n\n"
+                    f"File:\n{data['file_url']}\n\n"
+                    f"Thumbnail:\n{data['thumbnail_url']}"
+                )
+
+                send_message(
+                    chat_id,
+                    msg_text,
+                )
+
+        else:
+
+            send_message(
+                chat_id,
+                "Send a valid Pixeldrain or RedGIFs link",
+            )
+
+    return jsonify({"ok": True}), 200
+
 
 @app.route("/set_webhook", methods=["GET"])
 def set_webhook():
+
     host = request.host_url.rstrip("/")
-    webhook_url = f"{host}/webhook/{TELEGRAM_TOKEN}"
-    resp = requests.post(f"{BOT_API}/setWebhook", data={"url": webhook_url})
-    return (resp.text, resp.status_code)
+    webhook_url = f"{host}/webhook"
+
+    resp = requests.post(
+        f"{BOT_API}/setWebhook",
+        data={
+            "url": webhook_url,
+        },
+        timeout=8,
+    )
+
+    return (
+        resp.text,
+        resp.status_code,
+    )
+
 
 if __name__ == "__main__":
+    
     port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port)
+    
+    app.run(
+        host="0.0.0.0",
+        port=port,
+    )
