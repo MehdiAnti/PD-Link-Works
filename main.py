@@ -1,5 +1,6 @@
 import os
 import re
+import json
 import requests
 from flask import Flask, request, jsonify
 
@@ -9,23 +10,35 @@ if not TELEGRAM_TOKEN:
 
 BOT_API = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}"
 
+REQUEST_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/120.0.0.0 Safari/537.36"
+    )
+}
+
+REQUEST_TIMEOUT = 15
+
 app = Flask(__name__)
+
 
 @app.route("/mame", methods=["GET"])
 def mame():
-    
+
     return "Hell yeah, 85 ;)", 200
 
 
 @app.route("/health", methods=["GET"])
 def health():
-    
+
     return "OK", 200
 
 
 def send_message(chat_id, text):
-    
+
     url = f"{BOT_API}/sendMessage"
+
     requests.post(
         url,
         json={
@@ -37,124 +50,274 @@ def send_message(chat_id, text):
 
 
 def fetch_html(url):
-    
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/120.0.0.0 Safari/537.36"
-        )
-    }
-    
+
     try:
-        r = requests.get(
+        response = requests.get(
             url,
-            headers=headers,
-            timeout=8,
+            headers=REQUEST_HEADERS,
+            timeout=REQUEST_TIMEOUT,
         )
-        
-        r.raise_for_status()
-        
-        return r.text
-        
+
+        response.raise_for_status()
+
+        return response.text
+
     except requests.RequestException:
         return None
 
 
+def format_size(size):
+
+    if size is None or size < 0:
+        return "Unknown"
+
+    units = ["B", "KB", "MB", "GB", "TB"]
+
+    value = float(size)
+
+    for unit in units:
+
+        if value < 1024 or unit == units[-1]:
+            return f"{value:.2f} {unit}"
+
+        value /= 1024
+
+    return "Unknown"
+
+
+def get_pixeldrain_size(file_id):
+
+    url = f"https://pixeldrain.com/api/file/{file_id}/info"
+
+    try:
+        response = requests.get(
+            url,
+            headers=REQUEST_HEADERS,
+            timeout=REQUEST_TIMEOUT,
+        )
+
+        response.raise_for_status()
+
+        data = response.json()
+
+        size = data.get("size")
+
+        if size is None:
+            return "Unknown"
+
+        return format_size(int(size))
+
+    except (
+        requests.RequestException,
+        ValueError,
+        TypeError,
+        AttributeError,
+    ):
+        return "Unknown"
+
+
+def get_redgifs_size(video_url):
+
+    if not video_url:
+        return "Unknown"
+
+    try:
+        response = requests.head(
+            video_url,
+            headers=REQUEST_HEADERS,
+            allow_redirects=True,
+            timeout=REQUEST_TIMEOUT,
+        )
+
+        response.raise_for_status()
+
+        content_length = response.headers.get("Content-Length")
+
+        if content_length:
+            return format_size(int(content_length))
+
+    except (
+        requests.RequestException,
+        ValueError,
+        TypeError,
+    ):
+        pass
+
+    try:
+        range_headers = {
+            **REQUEST_HEADERS,
+            "Range": "bytes=0-0",
+        }
+
+        response = requests.get(
+            video_url,
+            headers=range_headers,
+            allow_redirects=True,
+            stream=True,
+            timeout=REQUEST_TIMEOUT,
+        )
+
+        content_range = response.headers.get("Content-Range", "")
+
+        match = re.search(
+            r"/(\d+)$",
+            content_range,
+        )
+
+        if match:
+            return format_size(int(match.group(1)))
+
+        if response.status_code == 200:
+
+            content_length = response.headers.get("Content-Length")
+
+            if content_length:
+                return format_size(int(content_length))
+
+        response.close()
+
+    except (
+        requests.RequestException,
+        ValueError,
+        TypeError,
+    ):
+        pass
+
+    return "Unknown"
+
+
 def extract_pixeldrain_ids_from_html(html):
-    
+
     ids = re.findall(
         r"/file/([A-Za-z0-9]{8})/info",
         html,
     )
-    
+
     seen = set()
-    
+
     return [
-        i for i in ids if not (
-            i in seen or seen.add(i)
+        file_id for file_id in ids if not (
+            file_id in seen or seen.add(file_id)
         )
     ]
 
 
 def process_pixeldrain_link(link):
-    
+
     match = re.search(
         r"https://pixeldrain\.com/(l|u)/([A-Za-z0-9]+)",
         link,
     )
-    
+
     if not match:
         return []
 
     link_type, link_id = match.groups()
 
     if link_type == "u":
-        return [{
-            "file_id": link_id,
-            "file_url": f"https://pixeldrain.com/api/file/{link_id}",
-            "thumbnail_url": f"https://pixeldrain.com/api/file/{link_id}/thumbnail",
-        }]
 
-    html = fetch_html(link)
-    
-    if not html:
-        return []
+        file_ids = [link_id]
 
-    ids = extract_pixeldrain_ids_from_html(html)
-    
-    if not ids:
-        return []
+    else:
 
-    return [{
-        "file_id": fid,
-        "file_url": f"https://pixeldrain.com/api/file/{fid}",
-        "thumbnail_url": f"https://pixeldrain.com/api/file/{fid}/thumbnail",
-    } for fid in ids]
+        html = fetch_html(link)
+
+        if not html:
+            return []
+
+        file_ids = extract_pixeldrain_ids_from_html(html)
+
+    files = []
+
+    for file_id in file_ids:
+
+        file_url = (
+            f"https://pixeldrain.com/api/file/{file_id}"
+        )
+
+        thumbnail_url = (
+            f"https://pixeldrain.com/api/file/{file_id}/thumbnail"
+        )
+
+        size = get_pixeldrain_size(file_id)
+
+        files.append({
+            "file_id": file_id,
+            "file_url": file_url,
+            "thumbnail_url": thumbnail_url,
+            "size": size,
+        })
+
+    return files
+
+
+def extract_redgifs_value(html_text, key):
+
+    match = re.search(
+        rf'"{re.escape(key)}"\s*:\s*"(.*?)"',
+        html_text,
+    )
+
+    if not match:
+        return ""
+
+    try:
+        return json.loads(
+            f'"{match.group(1)}"'
+        )
+
+    except json.JSONDecodeError:
+        return (
+            match.group(1)
+            .replace("\\/", "/")
+        )
 
 
 def process_redgifs_link(link):
-    
+
     html_text = fetch_html(link)
-    
+
     if not html_text:
-        
+
         return {
             "title": "Error",
             "file_url": "",
             "thumbnail_url": "",
+            "size": "Unknown",
         }
-        
-    headline_match = re.search(
-        r'"headline":"(.*?)"',
+
+    title = extract_redgifs_value(
         html_text,
-    )
-    
-    title = headline_match.group(1) if headline_match else "No Title"
-    
-    content_match = re.search(
-        r'"contentUrl":"(.*?)"',
+        "headline",
+    ) or "No Title"
+
+    video_url = extract_redgifs_value(
         html_text,
+        "contentUrl",
     )
-    
-    video_url = content_match.group(1).replace("-silent", "") if content_match else ""
-    
-    thumb_match = re.search(
-        r'"thumbnailUrl":"(.*?)"',
+
+    video_url = video_url.replace(
+        "-silent",
+        "",
+    )
+
+    thumbnail_url = extract_redgifs_value(
         html_text,
+        "thumbnailUrl",
     )
-    
-    thumbnail_url = thumb_match.group(1) if thumb_match else ""
-    
+
+    size = get_redgifs_size(video_url)
+
     return {
         "title": title,
         "file_url": video_url,
         "thumbnail_url": thumbnail_url,
+        "size": size,
     }
 
 
 def is_pixeldrain_link(text):
-    
+
     return re.findall(
         r"https://pixeldrain\.com/(?:l|u)/[A-Za-z0-9]+",
         text,
@@ -162,7 +325,7 @@ def is_pixeldrain_link(text):
 
 
 def is_redgifs_link(text):
-    
+
     return re.findall(
         r"https?://(?:www\.|v3\.)?redgifs\.com/watch/[A-Za-z0-9]+",
         text,
@@ -170,15 +333,16 @@ def is_redgifs_link(text):
 
 
 def send_welcome(chat_id, username, user_id):
-    
+
     text = (
         f'Hello <a href="tg://user?id={user_id}">{username}</a>!\n\n'
-        "Send your Pixeldrain URL to get the direct link(s) and thumbnail(s),\n"
-        "or RedGIFs URL to get video and thumbnail.\n"
+        "Send your Pixeldrain URL to get direct links, "
+        "thumbnails and file sizes,\n"
+        "or a RedGIFs URL to get its video, thumbnail and size.\n\n"
         "Example: https://pixeldrain.com/l/ID or /u/ID\n"
-        "Example: https://www.redgifs.com/watch/ID or v3.redgifs.com/watch/ID"
+        "Example: https://www.redgifs.com/watch/ID"
     )
-    
+
     requests.post(
         f"{BOT_API}/sendMessage",
         json={
@@ -208,10 +372,7 @@ def webhook():
     if not chat_id:
         return jsonify({"ok": False}), 400
 
-    text = (
-        msg.get("text", "")
-        .strip()
-    )
+    text = msg.get("text", "").strip()
 
     if text == "/start":
 
@@ -227,13 +388,12 @@ def webhook():
     elif text == "/help":
 
         help_text = (
-            "Send a valid Pixeldrain link in this format:\n"
-            "https://pixeldrain.com/l/ID  -> Gallery link\n"
-            "https://pixeldrain.com/u/ID  -> Single file link\n"
-            "Or send a RedGIFs link like "
-            "https://www.redgifs.com/watch/ID "
-            "or v3.redgifs.com/watch/ID\n"
-            "I’ll reply with direct download links and thumbnails."
+            "Send a valid Pixeldrain link:\n"
+            "https://pixeldrain.com/l/ID  -> Gallery\n"
+            "https://pixeldrain.com/u/ID  -> Single file\n\n"
+            "Or send a RedGIFs link:\n"
+            "https://www.redgifs.com/watch/ID\n\n"
+            "I'll reply with direct links, thumbnails and file sizes."
         )
 
         send_message(
@@ -268,12 +428,13 @@ def webhook():
 
                 response_lines = []
 
-                for i, f in enumerate(all_files, 1):
+                for i, file_data in enumerate(all_files, 1):
 
                     line = (
-                        f"{i}. ID: {f['file_id']}\n"
-                        f"   File: {f['file_url']}\n"
-                        f"   Thumbnail: {f['thumbnail_url']}"
+                        f"{i}. ID: {file_data['file_id']}\n"
+                        f"   File: {file_data['file_url']}\n"
+                        f"   Thumbnail: {file_data['thumbnail_url']}\n"
+                        f"   Size: {file_data['size']}"
                     )
 
                     response_lines.append(line)
@@ -315,7 +476,7 @@ def webhook():
 
                 send_message(
                     chat_id,
-                    "⚠️ RedGIF link inaccessible or error occurred.",
+                    "⚠️ RedGIFs link inaccessible or error occurred.",
                 )
 
             else:
@@ -323,7 +484,8 @@ def webhook():
                 msg_text = (
                     f"Title: {data['title']}\n\n"
                     f"File:\n{data['file_url']}\n\n"
-                    f"Thumbnail:\n{data['thumbnail_url']}"
+                    f"Thumbnail:\n{data['thumbnail_url']}\n\n"
+                    f"Size: {data['size']}"
                 )
 
                 send_message(
@@ -347,7 +509,7 @@ def set_webhook():
     host = request.host_url.rstrip("/")
     webhook_url = f"{host}/webhook"
 
-    resp = requests.post(
+    response = requests.post(
         f"{BOT_API}/setWebhook",
         data={
             "url": webhook_url,
@@ -356,15 +518,15 @@ def set_webhook():
     )
 
     return (
-        resp.text,
-        resp.status_code,
+        response.text,
+        response.status_code,
     )
 
 
 if __name__ == "__main__":
-    
+
     port = int(os.environ.get("PORT", 5000))
-    
+
     app.run(
         host="0.0.0.0",
         port=port,
