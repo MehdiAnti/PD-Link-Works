@@ -39,14 +39,22 @@ def send_message(chat_id, text):
 
     url = f"{BOT_API}/sendMessage"
 
-    requests.post(
-        url,
-        json={
-            "chat_id": chat_id,
-            "text": text,
-        },
-        timeout=8,
-    )
+    try:
+        response = requests.post(
+            url,
+            json={
+                "chat_id": chat_id,
+                "text": text,
+            },
+            timeout=8,
+        )
+
+        print("TELEGRAM STATUS:", response.status_code)
+        print("TELEGRAM RESPONSE:", response.text)
+
+    except requests.RequestException as error:
+
+        print("TELEGRAM ERROR:", str(error))
 
 
 def fetch_html(url):
